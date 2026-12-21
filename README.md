@@ -1,20 +1,21 @@
-# Mr Taklife Telegram Bot
+Mr Taklife — Render Webhook edition
 
-## Files
-- `bot.py`: Telegram bot source
-- `requirements.txt`: Python dependency
+Render settings:
+- Service: Web Service
+- Runtime: Python 3
+- Build Command: pip install -r requirements.txt
+- Start Command: python bot.py
 
-## Required environment variables
-- `BOT_TOKEN`: token from @BotFather (keep secret)
-- `ADMIN_ID`: your numeric Telegram user ID
+Environment variables in Render:
+- BOT_TOKEN = token from @BotFather (keep secret)
+- ADMIN_ID = your numeric Telegram user ID
+- WEBHOOK_SECRET = private random string, at least 32 characters, letters/numbers/_/-
+- RENDER_EXTERNAL_URL = provided automatically by Render
 
-Never commit your bot token or private user information to this repository.
-
-## Run locally
-```bash
-python -m pip install -r requirements.txt
-python bot.py
-```
-
-The bot creates a local SQLite database named `mr_taklife.sqlite3`.
-For hosting, attach persistent storage for this database, or use a managed database.
+Notes:
+- This edition uses webhooks, not polling.
+- Free Render services may sleep; delivery can be delayed while waking.
+- SQLite on a free service may be lost on restart/redeploy. Use for testing only until persistent storage is arranged.
+- The bot forwards user messages and Telegram name/ID to the admin. Phone numbers are forwarded only when users deliberately share their own contact.
+- Tell users clearly how their messages and contact details are handled.
+Never publish BOT_TOKEN or WEBHOOK_SECRET in GitHub.
