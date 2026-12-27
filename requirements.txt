@@ -1,1 +1,1 @@
-python-telegram-bot[webhooks]==21.10
+python-telegram-bot[webhooks]==21.10\nstarlette==0.41.3\nuvicorn==0.34.0\n

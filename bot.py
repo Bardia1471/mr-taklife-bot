@@ -1,7 +1,15 @@
 import os
 import sqlite3
 import logging
+import asyncio
+import hmac
 from telegram import Update, ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
+from telegram.error import BadRequest
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse, Response
+from starlette.routing import Route
+import uvicorn
 from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
@@ -15,6 +23,7 @@ if len(WEBHOOK_SECRET) < 32:
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("mr_taklife")
 admin_action = {}
+application = None
 
 def connect_db():
     con = sqlite3.connect(DB_PATH)
@@ -91,7 +100,14 @@ async def stats_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def admin_buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
+    try:
+        await q.answer()
+    except BadRequest as exc:
+        # Old Telegram button presses can no longer be answered after their timeout.
+        if "Query is too old" in str(exc) or "query id is invalid" in str(exc):
+            log.info("Ignoring expired callback query.")
+            return
+        raise
     if q.from_user.id != ADMIN_ID:
         return
     if q.data == "stats":
@@ -196,9 +212,30 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def error_handler(update, context):
     log.exception("Unhandled bot error: %s", context.error)
 
-def main():
-    connect_db().close()
-    app = Application.builder().token(BOT_TOKEN).build()
+async def health_handler(request: Request):
+    # UptimeRobot can use GET or HEAD; both receive HTTP 200.
+    return PlainTextResponse("OK", status_code=200)
+
+
+async def telegram_webhook_handler(request: Request):
+    # Accept Telegram updates only when the configured secret header matches.
+    received_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(received_secret, WEBHOOK_SECRET):
+        return PlainTextResponse("Forbidden", status_code=403)
+
+    try:
+        data = await request.json()
+        update = Update.de_json(data, application.bot)
+        await application.update_queue.put(update)
+    except Exception:
+        log.exception("Could not process incoming Telegram webhook request.")
+        return PlainTextResponse("Bad Request", status_code=400)
+
+    return Response(status_code=200)
+
+
+def build_application():
+    app = Application.builder().token(BOT_TOKEN).updater(None).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("panel", panel))
     app.add_handler(CommandHandler("stats", stats_cmd))
@@ -207,16 +244,44 @@ def main():
     app.add_handler(MessageHandler(filters.CONTACT, contact_handler))
     app.add_handler(MessageHandler(filters.ALL & ~filters.COMMAND, message_handler))
     app.add_error_handler(error_handler)
+    return app
+
+
+async def run():
+    global application
+    application = build_application()
+    connect_db().close()
 
     base_url = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
     port = int(os.getenv("PORT", "10000"))
-    app.run_webhook(
-        listen="0.0.0.0", port=port,
-        url_path=WEBHOOK_SECRET,
-        webhook_url=f"{base_url}/{WEBHOOK_SECRET}",
-        secret_token=WEBHOOK_SECRET,
-        allowed_updates=Update.ALL_TYPES
+
+    web_app = Starlette(routes=[
+        Route("/health", health_handler, methods=["GET", "HEAD"]),
+        Route(f"/{WEBHOOK_SECRET}", telegram_webhook_handler, methods=["POST"]),
+    ])
+
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app=web_app,
+            host="0.0.0.0",
+            port=port,
+            log_level="info",
+        )
     )
 
+    async with application:
+        await application.start()
+        try:
+            await application.bot.set_webhook(
+                url=f"{base_url}/{WEBHOOK_SECRET}",
+                secret_token=WEBHOOK_SECRET,
+                allowed_updates=Update.ALL_TYPES,
+            )
+            log.info("Webhook configured; health endpoint is /health.")
+            await server.serve()
+        finally:
+            await application.stop()
+
+
 if __name__ == "__main__":
-    main()
+    asyncio.run(run())
